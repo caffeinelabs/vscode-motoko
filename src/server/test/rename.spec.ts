@@ -245,6 +245,17 @@ describe('rename', () => {
             'C.mo': [range(3, 16, 19)], // definition of inc (lab)
         }));
 
+    test('Can rename an import alias', () =>
+        testRename({
+            'B.mo': [
+                range(0, 7, 8), // import C "C"
+                range(3, 23, 24), // C.other
+                range(5, 15, 16), // C.inc
+                range(5, 21, 22), // C.value
+                range(10, 23, 24), // C.Inner.inner
+            ],
+        }));
+
     test('Can rename all object method references', () =>
         testRename({
             'A.mo': [range(6, 17, 21)], // a.meth
