@@ -266,16 +266,39 @@ export const addHandlers = (connection: Connection, redirectConsole = true) => {
     let isVirtualFileSystemReady = false;
     let loadingPackages = false;
     let packageConfigChangeTimeout: ReturnType<typeof setTimeout>;
+    // Package loads run one at a time, and only the load for the latest
+    // change ends the reload. A change can arrive while a load is resolving
+    // packages (e.g. `mops.toml` after `mops install`). That load must not
+    // mark the packages as loaded, or files are checked with the packages
+    // from before the change.
+    let packageConfigChanges = 0;
+    let packageLoad: Promise<void> = Promise.resolve();
+    let clearPackageSources = false;
     function notifyPackageConfigChange(reuseCached = false) {
         isVirtualFileSystemReady = false;
         isWorkspaceReady = false;
         if (!reuseCached) {
-            packageSourceCache.clear();
+            // Cleared when the next load starts: a load that is still running
+            // would cache the sources from before the change
+            clearPackageSources = true;
         }
         loadingPackages = true;
+        const change = ++packageConfigChanges;
+        const superseded = () => change !== packageConfigChanges;
         clearTimeout(packageConfigChangeTimeout);
         packageConfigChangeTimeout = setTimeout(async () => {
+            const previousLoad = packageLoad;
+            let settled = () => {};
+            packageLoad = new Promise((resolve) => (settled = resolve));
             try {
+                await previousLoad;
+                if (superseded()) {
+                    return; // The load for the later change follows
+                }
+                if (clearPackageSources) {
+                    packageSourceCache.clear();
+                    clearPackageSources = false;
+                }
                 resetContexts();
 
                 const directories: string[] = [];
@@ -400,6 +423,9 @@ export const addHandlers = (connection: Connection, redirectConsole = true) => {
                         }
                     }),
                 );
+                if (superseded()) {
+                    return; // The load for the later change resets the contexts
+                }
 
                 allContexts().forEach((context) =>
                     context.applyMocFlags(settings.extraFlags),
@@ -413,11 +439,15 @@ export const addHandlers = (connection: Connection, redirectConsole = true) => {
                 connection.sendNotification(TEST_SERVER_INITIALIZED, {});
                 isVirtualFileSystemReady = true;
             } catch (err: any) {
-                isVirtualFileSystemReady = false;
-                loadingPackages = false;
+                if (!superseded()) {
+                    isVirtualFileSystemReady = false;
+                    loadingPackages = false;
+                }
                 console.error(
                     `Error while loading packages: ${err?.message || err}`,
                 );
+            } finally {
+                settled();
             }
         }, 1000);
     }
