@@ -12,6 +12,7 @@ import {
 import { TEST_GET_LOADED_TYPED_FILES } from '../../common/connectionTypes';
 import { Connection, Location, Position, Range } from 'vscode-languageserver';
 import { compareLocations } from '../utils';
+import * as navigation from '../navigation';
 
 type LocationWithMetadata = {
     location: Location;
@@ -185,6 +186,35 @@ describe('references', () => {
             location('record.mo', 15, 26, 29, true), // type definition of bar (pattern type annotation)
             location('record.mo', 15, 43, 46, false), // bar in foo.bar (test3)
         ]));
+
+    test('Can find all references of an import alias', () =>
+        testReferences([
+            location('B.mo', 0, 7, 8, true), // import C "C"
+            location('B.mo', 3, 23, 24, false), // C.other
+            location('B.mo', 5, 15, 16, false), // C.inc
+            location('B.mo', 5, 21, 22, false), // C.value
+            location('B.mo', 10, 23, 24, false), // C.Inner.inner
+        ]));
+
+    test('Does not resolve every node for an import alias', async () => {
+        // `C` in `C.other`: its definition is the module `C.mo`, which has no
+        // name
+        const { location: alias } = location('B.mo', 3, 23, 24, false);
+        await openTextDocuments(client, textDocuments, rootUri, [alias.uri]);
+        const findDefinitions = jest.spyOn(navigation, 'findDefinitions');
+        try {
+            await client.sendRequest<Location[]>('textDocument/references', {
+                textDocument: textDocuments.get(alias.uri),
+                position: alias.range.start,
+                context: { includeDeclaration: true },
+            });
+            // For the position of the request, and for the alias and its ID
+            // at its binding and each of its 4 uses
+            expect(findDefinitions).toHaveBeenCalledTimes(11);
+        } finally {
+            findDefinitions.mockRestore();
+        }
+    });
 });
 
 // Note: this test suite opens and closes each document individually without

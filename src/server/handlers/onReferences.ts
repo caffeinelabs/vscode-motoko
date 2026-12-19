@@ -8,6 +8,7 @@ import {
 import {
     Definition,
     findDefinitions,
+    findMostSpecificNodeForPosition,
     locationFromDefinition,
     locationFromUriAndRange,
     rangeFromNode,
@@ -38,13 +39,19 @@ export function mkOnReferencesHandler(
             ast: AST,
         ): LocationSet {
             const references = new LocationSet();
+            // A definition without a name (e.g. the module of an import
+            // alias) would match every node that is not an identifier.
             const nodes = findNodes(ast, (node, _parents) =>
                 definitions.some(
                     (definition) =>
+                        definition.name !== undefined &&
                         getIdName(idOfVar(node)) === definition.name,
                 ),
             );
             for (const node of nodes) {
+                if (!event.context.includeDeclaration && isImportAlias(node)) {
+                    continue;
+                }
                 try {
                     const range = rangeFromNode(node);
                     if (!range) {
@@ -69,14 +76,13 @@ export function mkOnReferencesHandler(
                     references.add(locationFromUriAndRange(uri, reference!));
                     if (event.context.includeDeclaration) {
                         referenceDefinitions.forEach((refDef) => {
-                            const range = rangeFromNode(
-                                idOfVar(refDef.cursor),
-                            )!;
-                            const location = locationFromUriAndRange(
-                                refDef.uri,
-                                range,
-                            );
-                            references.add(location);
+                            // A module (of an import alias) has no ID
+                            const range = rangeFromNode(idOfVar(refDef.cursor));
+                            if (range) {
+                                references.add(
+                                    locationFromUriAndRange(refDef.uri, range),
+                                );
+                            }
                         });
                     } else {
                         referenceDefinitions.forEach((refDef) => {
@@ -117,6 +123,36 @@ export function mkOnReferencesHandler(
                 uri,
                 isVirtualFileSystemReady,
             );
+
+            // An import alias (`M` in `import M "M"`) resolves to its module,
+            // which has no name. The alias is only bound in this file, so
+            // search this file for the alias at the position.
+            if (definitions.every(({ name }) => name === undefined)) {
+                const ast = localStatus?.ast;
+                const alias =
+                    ast &&
+                    getIdName(
+                        findMostSpecificNodeForPosition(
+                            ast,
+                            event.position,
+                            (node) => node.name === 'ID',
+                        ),
+                    );
+                if (ast && alias) {
+                    references.union(
+                        searchAstStatus(
+                            definitions.map((definition) => ({
+                                ...definition,
+                                name: alias,
+                            })),
+                            uri,
+                            ast,
+                        ),
+                    );
+                }
+                return references;
+            }
+
             const statuses = shouldPerformGlobalSearch
                 ? context.astResolver.requestAll(isVirtualFileSystemReady)
                 : localStatus
@@ -159,4 +195,17 @@ export function mkOnReferencesHandler(
 
         return Array.from(references.values());
     };
+}
+
+/** Whether a node is the alias bound by an import (`M` in `import M "M"`). */
+function isImportAlias(node: Node): boolean {
+    const pattern = node.name === 'ID' ? node.parent : node;
+    return (
+        matchNode(
+            pattern?.parent,
+            'LetD',
+            (pat: Node, exp: Node) =>
+                pat === pattern && exp?.name === 'ImportE',
+        ) ?? false
+    );
 }
