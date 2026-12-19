@@ -38,9 +38,12 @@ export function mkOnReferencesHandler(
             ast: AST,
         ): LocationSet {
             const references = new LocationSet();
+            // A definition without a name (e.g. the module of an import
+            // alias) would match every node that is not an identifier.
             const nodes = findNodes(ast, (node, _parents) =>
                 definitions.some(
                     (definition) =>
+                        definition.name !== undefined &&
                         getIdName(idOfVar(node)) === definition.name,
                 ),
             );

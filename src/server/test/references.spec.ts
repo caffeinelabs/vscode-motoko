@@ -12,6 +12,7 @@ import {
 import { TEST_GET_LOADED_TYPED_FILES } from '../../common/connectionTypes';
 import { Connection, Location, Position, Range } from 'vscode-languageserver';
 import { compareLocations } from '../utils';
+import * as navigation from '../navigation';
 
 type LocationWithMetadata = {
     location: Location;
@@ -185,6 +186,25 @@ describe('references', () => {
             location('record.mo', 15, 26, 29, true), // type definition of bar (pattern type annotation)
             location('record.mo', 15, 43, 46, false), // bar in foo.bar (test3)
         ]));
+
+    test('Does not resolve every node for an import alias', async () => {
+        // `C` in `C.other`: its definition is the module `C.mo`, which has no
+        // name
+        const { location: alias } = location('B.mo', 3, 23, 24, false);
+        await openTextDocuments(client, textDocuments, rootUri, [alias.uri]);
+        const findDefinitions = jest.spyOn(navigation, 'findDefinitions');
+        try {
+            await client.sendRequest<Location[]>('textDocument/references', {
+                textDocument: textDocuments.get(alias.uri),
+                position: alias.range.start,
+                context: { includeDeclaration: true },
+            });
+            // Only for the position of the request
+            expect(findDefinitions).toHaveBeenCalledTimes(1);
+        } finally {
+            findDefinitions.mockRestore();
+        }
+    });
 });
 
 // Note: this test suite opens and closes each document individually without
